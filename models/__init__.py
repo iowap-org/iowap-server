@@ -298,6 +298,40 @@ class CompleteRequest(BaseModel):
     artifacts: Optional[List[str]] = None
 
 
+class FailRequest(BaseModel):
+    """Body for POST /relay/v2/scheduler/stages/{stage_id}/fail (T-268).
+
+    ``error`` is the human-readable failure message; ``retryable`` carries
+    the node's out-of-band classification (``_handler.origin``, exit-code
+    based) and the relay TRUSTS the flag (it stays clueless: ``error`` is
+    never interpreted, the only server-side decision is the budget arithmetic):
+
+    * ``retryable=False`` (default, in-band): the handler ran to completion
+      (exit 0) and reported a conforming error envelope → terminal fail
+      WITHOUT re-run (side-effect jobs must never double-fire).
+    * ``retryable=True`` (out-of-band: non-zero exit, timeout, kill, output
+      cap): burns one retry — release to ``pending`` under budget, terminal
+      fail over budget.
+
+    ``result`` optionally persists the full error envelope on the stage
+    (terminal fail only) so the failure is fully readable from the task view.
+    """
+
+    error: str = Field(..., min_length=1)
+    retryable: bool = False
+    result: Optional[Dict[str, Any]] = None
+
+
+class FailResponse(BaseModel):
+    """T-268 fail outcome: terminal ``failed`` or budget release to ``pending``."""
+
+    stage_id: str
+    status: str
+    released: bool
+    retry_count: int
+    task_status: str
+
+
 class NoteRequest(BaseModel):
     """Body for POST /relay/v2/scheduler/tasks/{task_id}/notes (T-052)."""
 

@@ -2,7 +2,9 @@
 
 import argparse
 import asyncio
+import fcntl
 import logging
+import os
 import sys
 from contextlib import asynccontextmanager
 
@@ -68,9 +70,58 @@ logger = logging.getLogger("relay")
 limiter = Limiter(key_func=get_remote_address)
 
 
+# ── T-271: server singleton guard ──────────────────────────────────
+# A second server instance on the same relay home would write the relay DB
+# BEFORE uvicorn's bind fails (lifespan startup precedes the socket bind —
+# sandbox-replicated split-brain of the external review). The guard holds a
+# non-blocking exclusive flock for the process lifetime; re-entry in the
+# SAME process (uvicorn re-imports this module in-process, tests/CI import
+# ``app``) is a deliberate no-op.
+_server_lock_fd: int | None = None
+
+
+def _server_lock_path():
+    """Lock lives next to the configured DB — the relay home moves with it."""
+    return settings.db_path.parent / "server.lock"
+
+
+def _acquire_server_lock() -> None:
+    """T-271: non-blocking exclusive flock as the single-instance guard.
+
+    Called BEFORE ``init_db()`` (lifespan) and in the ``server`` start path
+    (``main``) so a second start exits cleanly BEFORE any DB write. The fd
+    stays open for the process lifetime; the OS releases the flock at exit
+    (also on crash) — no explicit unlock.
+    """
+    global _server_lock_fd
+    if _server_lock_fd is not None:
+        # Already held in-process: module re-import or a re-entered lifespan
+        # must not re-acquire (tests/CI import ``app`` under hermetic HOMEs).
+        return
+    lock_path = _server_lock_path()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        print(
+            f"ERROR: another iowap-server holds {lock_path} — refusing a second "
+            "server start (T-271 singleton guard). Stop the running instance "
+            "first; only delete the lock file after verifying it is stale.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    _server_lock_fd = fd
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup / Shutdown hook."""
+    # T-271: singleton guard BEFORE the first DB write — uvicorn binds after
+    # lifespan startup, so a second start on a busy port would otherwise
+    # create/mutate the DB and then die on the bind (orphan DB).
+    _acquire_server_lock()
     logger.info("Initializing database at %s", settings.db_path)
     init_db()
     # T-164/T-165: apply DB-persisted config overrides (transfer ladder +
@@ -410,6 +461,11 @@ def main(argv=None):
         host, port = settings.host, settings.port
     else:
         host, port = args.host, args.port
+
+    # T-271: singleton guard first thing in the server start path — the
+    # console-script start must die BEFORE uvicorn even imports the app,
+    # with a clear stderr message and before any DB write.
+    _acquire_server_lock()
 
     # TLS (T-111): if a cert is configured, require the key and serve HTTPS.
     uvicorn_kwargs: dict = {

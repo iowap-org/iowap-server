@@ -24,6 +24,8 @@ from relay_server.models import (
     ClaimRequest,
     ClaimResponse,
     CompleteRequest,
+    FailRequest,
+    FailResponse,
     NoteRequest,
     NoteResponse,
     PRIORITY_TOP,
@@ -327,6 +329,38 @@ async def scheduler_complete_stage(
             detail="Stage not found, not claimed by this node, or not in claimable/completable status",
         )
     return StageSummary(**stage)
+
+
+@router.post("/stages/{stage_id}/fail", response_model=FailResponse)
+async def scheduler_fail_stage(
+    stage_id: str,
+    body: FailRequest,
+    ctx: AuthContext = Depends(get_alive_context),
+):
+    """Report a handler failure on a claimed stage (T-268).
+
+    Mirrors ``scheduler_complete_stage`` (auth deps, 404 shape): only the
+    claim-holding node may fail its stage; unknown stage / other claim
+    holder / non-claimable status → 404. ``retryable=False`` (in-band,
+    the node default) fails the stage terminally WITHOUT re-run;
+    ``retryable=True`` (out-of-band) burns one retry — release back to
+    ``pending`` while the budget lasts, terminal fail (incl. task fail)
+    over budget. The relay stays clueless: ``error`` is never interpreted,
+    the node's classification flag is trusted (Ronny-Decision 2026-12-02).
+    """
+    result = Scheduler.fail_stage(
+        stage_id=stage_id,
+        node_id=ctx.node_id,
+        error=body.error,
+        retryable=body.retryable,
+        result=body.result,
+    )
+    if not result:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Stage not found, not claimed by this node, or not in failable status",
+        )
+    return FailResponse(**result)
 
 
 @router.post("/artifacts/{task_id}")

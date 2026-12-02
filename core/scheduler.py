@@ -932,6 +932,186 @@ class Scheduler:
 
     @staticmethod
     @_retry_db_write
+    def fail_stage(
+        stage_id: str,
+        node_id: str,
+        error: str,
+        retryable: bool = False,
+        result: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Report a handler failure on a claimed stage (T-268).
+
+        Ronny-Decision 2026-12-02 (DECISIONS.md): the node classifies the
+        failure (``_handler.origin``, exit-code-based) and the relay TRUSTS
+        the flag — it stays clueless: no error-text interpretation, no
+        server-side retry decision beyond the flag and the budget arithmetic.
+
+        - in-band (``retryable=False``): the handler ran to completion
+          (exit 0, conforming error envelope) → TERMINAL fail WITHOUT re-run
+          (side-effect jobs must never double-fire): ``failed`` + persisted
+          error envelope + task-fail propagation.
+        - out-of-band (``retryable=True``): non-zero exit / timeout / kill /
+          output cap → retry budget: ``retry_count + 1``; under
+          ``settings.max_retries`` the stage is RELEASED to ``pending``
+          (irgendein Node darf再度 claimen; kein result — die Stage ist
+          offen —, stattdessen eine Task-Note), über Budget ``failed`` wie
+          der Watchdog-Fail-Zweig (:977) inkl. Task-Fail-Propagation.
+
+        Admission mirrors ``complete_stage`` (:831): the SELECT admits
+        ``('claimed', 'accepted', 'orphaned')`` and the UPDATE carries its
+        own status predicate (T-257, :849) — rowcount 0 → ``None``; a lost
+        race is never resurrected (the route turns ``None`` into 404).
+
+        The release branch performs the reopen via raw SQL like the watchdog
+        does (:990, claimed → pending): an out-of-band kill of a long-run
+        ``accepted`` lease reopens the stage for re-claim (the only legal
+        reopen of an ``accepted`` stage is the pending reopen; registry gap
+        documented here deliberately, no registry change in this task).
+
+        Returns ``{stage_id, status, released, retry_count, task_status}``
+        (``status`` = "failed" | "pending") or ``None`` when the stage is
+        not admitted (unknown id, other claim holder, wrong status).
+        """
+        conn = get_conn()
+        try:
+            row = conn.execute(
+                q(
+                    "SELECT * FROM task_stages WHERE stage_id = ? AND claimed_by = ? "
+                    "AND status IN ('claimed', 'accepted', 'orphaned')",
+                    (stage_id, node_id),
+                ),
+            ).fetchone()
+            if not row:
+                return None
+
+            now = _format_time(_now())
+            task_id = row["task_id"]
+            old_status = row["status"]
+            # In-band burns no retry — retry_count stays at its current value;
+            # out-of-band increments it (watchdog :966 mirror).
+            new_retry_count = int(row["retry_count"] or 0) + (1 if retryable else 0)
+            released = False
+
+            if retryable and new_retry_count <= settings.max_retries:
+                # Still within the retry budget → put back to pending
+                # (watchdog :987-993 mirror). No result is persisted — the
+                # stage is open again; the attempt failure rides a task note.
+                cur = conn.execute(
+                    q("""
+                    UPDATE task_stages
+                    SET status = 'pending', retry_count = ?, claimed_by = NULL,
+                        claimed_at = NULL, claim_expires_at = NULL, updated_at = ?
+                    WHERE stage_id = ? AND claimed_by = ?
+                      AND status IN ('claimed', 'accepted', 'orphaned')
+                    """, (new_retry_count, now, stage_id, node_id)),
+                )
+                if not cur.rowcount:
+                    return None
+                # Task-Note in the SAME transaction (T-052 mechanics):
+                # the note records the attempt even though nothing is
+                # persisted on the stage. Deliberately WITHOUT the
+                # last_note_at / longrun lease side-UPDATEs of add_note —
+                # those anchor to ``claimed_by`` and this stage is being
+                # released by exactly this transaction.
+                conn.execute(
+                    q(
+                        "INSERT INTO task_notes (task_id, node_id, message, kind, created_at) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (
+                            task_id,
+                            node_id,
+                            f"stage attempt failed (retry {new_retry_count}/{settings.max_retries}): {error}",
+                            "error",
+                            now,
+                        ),
+                    ),
+                )
+                released = True
+            else:
+                # Terminal fail: in-band (no re-run, Ronny-Decision) or
+                # out-of-band budget exhaustion (watchdog :974-980 mirror).
+                # Spiegel des complete_stage-Normalfalls (:843-858): the
+                # UPDATE carries its own status predicate — rowcount 0 is a
+                # lost race, not a resurrection. The error envelope is
+                # persisted verbatim (fallback below) so the failure stays
+                # readable in the task view.
+                envelope = result if result is not None else {"status": "error", "error": error}
+                cur = conn.execute(
+                    q("""
+                    UPDATE task_stages
+                    SET status = 'failed', retry_count = ?, claimed_by = NULL,
+                        claimed_at = NULL, claim_expires_at = NULL, result = ?, updated_at = ?
+                    WHERE stage_id = ? AND claimed_by = ?
+                      AND status IN ('claimed', 'accepted', 'orphaned')
+                    """, (new_retry_count, _serialize(envelope), now, stage_id, node_id)),
+                )
+                if not cur.rowcount:
+                    return None
+
+            tasks_trans: List[tuple] = []
+            if not released:
+                # Task-Fail-Propagation exactly like the watchdog (:998-1007):
+                # all-stages-done + linear policy (T-189 F-05, a single
+                # permanently failed stage fails the whole task). Shared
+                # helpers — do not duplicate. The rowcount-gated helpers
+                # publish nothing themselves for the all-stages-done path
+                # (caller publishes the pairs after commit).
+                tasks_trans = _fail_tasks_if_all_stages_done(
+                    conn, {task_id}, now, terminal_stage_status=("failed",)
+                )
+                _fail_tasks_with_failed_critical_stages(conn, {task_id}, now)
+            # T-261 L5 mirror (:893): commit BEFORE the publishes — subscribers
+            # must never observe a state the DB has not committed yet.
+            conn.commit()
+
+            event_bus.publish_sync(
+                "stage_failed",
+                {
+                    "task_id": task_id,
+                    "stage_id": stage_id,
+                    "capability": row["capability"],
+                    "error": error,
+                    "released": released,
+                },
+            )
+            event_bus.publish_sync(
+                "status_changed",
+                {
+                    "entity_type": "stage",
+                    "entity_id": stage_id,
+                    "old_status": old_status,
+                    "new_status": "pending" if released else "failed",
+                },
+            )
+            # Only REAL transitions arrive here (rowcount gate in the helper,
+            # T-257 L1) and the old_status is the task's true pre-UPDATE status.
+            for trans_task_id, task_old_status in tasks_trans:
+                event_bus.publish_sync("task_failed", {"task_id": trans_task_id})
+                event_bus.publish_sync(
+                    "status_changed",
+                    {
+                        "entity_type": "task",
+                        "entity_id": trans_task_id,
+                        "old_status": task_old_status,
+                        "new_status": "failed",
+                    },
+                )
+
+            task_after = conn.execute(
+                q("SELECT status FROM tasks WHERE task_id = ?", (task_id,))
+            ).fetchone()
+            return {
+                "stage_id": stage_id,
+                "status": "pending" if released else "failed",
+                "released": released,
+                "retry_count": new_retry_count,
+                "task_status": task_after["status"] if task_after else "unknown",
+            }
+        finally:
+            conn.close()
+
+    @staticmethod
+    @_retry_db_write
     def release_or_fail_claims() -> Dict[str, Any]:
         """Release or fail stages whose claim TTL expired (T-060).
 
