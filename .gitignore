@@ -4,3 +4,5 @@ board
 build/
 .worktrees/
 dist/
+__pycache__/
+*.egg-info/
