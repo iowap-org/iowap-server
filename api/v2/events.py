@@ -11,15 +11,26 @@ from relay_server.models import AuthContext
 
 router = APIRouter()
 
+# Client-subscribable event types. Derived from every ``event_bus.publish_sync``
+# site (core/ + api/) — do not add types here that are never published, and do
+# publish new types without listing them: a type missing here rejects filtered
+# subscriptions with HTTP 400 while unfiltered subscriptions still receive it.
+# ``subscriber_lagging`` is intentionally internal (bus diagnostics, fired via
+# _publish_internal) and is not client-filterable.
 KNOWN_EVENT_TYPES = {
-    "node_online",
+    "artifact_created",
+    "artifact_deleted",
+    "forward_refused",
     "node_offline",
-    "task_created",
+    "node_online",
+    "presence_changed",
     "stage_claimed",
     "stage_completed",
-    "presence_changed",
-    "artifact_created",
-    "forward_refused",
+    "stage_failed",
+    "status_changed",
+    "task_completed",
+    "task_created",
+    "task_failed",
 }
 
 
