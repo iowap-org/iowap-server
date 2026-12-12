@@ -115,7 +115,15 @@ def _clear_cookies(response) -> None:
 def _verify_csrf(request: Request) -> None:
     cookie_token = request.cookies.get(CSRF_COOKIE)
     header_token = request.headers.get(CSRF_HEADER)
-    if not cookie_token or not header_token or cookie_token != header_token:
+    # T-276 (review F-01): constant-time comparison — a short-circuiting
+    # ``!=`` leaks timing on the first differing byte. Both tokens are
+    # guaranteed non-empty strings by the guard above. Compare on the
+    # underlying bytes: ``secrets.compare_digest`` raises TypeError for
+    # str inputs with non-ASCII characters (headers/cookies are attacker
+    # writable), which would turn an ordinary 403 mismatch into a 500.
+    if not cookie_token or not header_token or not secrets.compare_digest(
+        cookie_token.encode(), header_token.encode()
+    ):
         from fastapi import HTTPException
 
         raise HTTPException(

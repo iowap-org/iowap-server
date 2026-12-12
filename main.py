@@ -118,6 +118,16 @@ def _acquire_server_lock() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup / Shutdown hook."""
+    # T-276 (review F-07): fail closed on an unusable session secret BEFORE
+    # any side effect — a secret-less start must never create the lock file
+    # or write the relay DB. session_secret resolves from env/config.yaml
+    # only (never from DB settings overrides), so this check can safely sit
+    # ahead of init_db()/apply_settings_overrides().
+    if not settings.session_secret or len(settings.session_secret) < 32:
+        raise RuntimeError(
+            "RELAY_SESSION_SECRET must be set to a secret of at least 32 characters. "
+            "Configure it via RELAY_SESSION_SECRET or session_secret in config.yaml."
+        )
     # T-271: singleton guard BEFORE the first DB write — uvicorn binds after
     # lifespan startup, so a second start on a busy port would otherwise
     # create/mutate the DB and then die on the bind (orphan DB).
@@ -129,13 +139,6 @@ async def lifespan(app: FastAPI):
     apply_settings_overrides()
     settings.artifacts_dir.mkdir(parents=True, exist_ok=True)
     logger.info("IOWAP v%s starting on %s:%s", __version__, settings.host, settings.port)
-
-    # Enforce a persistent session secret for cookie signing.
-    if not settings.session_secret or len(settings.session_secret) < 32:
-        raise RuntimeError(
-            "RELAY_SESSION_SECRET must be set to a secret of at least 32 characters. "
-            "Configure it via RELAY_SESSION_SECRET or session_secret in config.yaml."
-        )
 
     # T-050: single MaintenanceScheduler bundles every periodic watchdog.
     # T-181: module-level singleton so dashboard edits can re-register
