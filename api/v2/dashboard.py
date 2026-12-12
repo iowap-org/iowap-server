@@ -5,7 +5,7 @@ import secrets
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
@@ -781,6 +781,32 @@ async def dashboard_task_submit(
     return await scheduler_create_simple_task(task_req, ctx)
 
 
+def _redact_task_detail(task: Dict[str, Any], ctx: AuthContext) -> Dict[str, Any]:
+    """T-277 (P1-02, Option 1): scope the task-detail response.
+
+    Task payload/result and the T-052 mini-chat notes are sensitive
+    (prompt/chat content). They stay visible to admin sessions, the
+    master seed session, and the task's sender (``submitted_by``) or
+    owner (``owner_node_id``) — human AuthContexts carry
+    ``node_id == user_id`` (api/v2/security.py), so the sender/owner
+    check matches the T-227 node semantics exactly. Everyone else sees
+    metadata only: stage ``payload`` / ``result`` nulled (the keys stay
+    present, schema-stable for dashboard consumers), ``notes`` emptied.
+    """
+    if ctx.role == "admin":
+        return task
+    user_ref = ctx.user_id
+    if task.get("submitted_by") == user_ref or task.get("owner_node_id") == user_ref:
+        return task
+    redacted = dict(task)
+    redacted["stages"] = [
+        {**stage, "payload": None, "result": None}
+        for stage in task.get("stages", [])
+    ]
+    redacted["notes"] = []
+    return redacted
+
+
 @router.get("/api/tasks/{task_id}")
 async def dashboard_get_task(
     task_id: str,
@@ -792,12 +818,17 @@ async def dashboard_get_task(
     but accepts a dashboard session cookie instead of a node token.
     """
     check_dashboard_permission(ctx, "dashboard:view")
+    if ctx.role != "admin":
+        # T-277 (paper F4): the detail view additionally requires the
+        # tasks:view permission — it was carried by viewer/user groups
+        # but never checked on this path.
+        check_dashboard_permission(ctx, "tasks:view")
     from relay_server.core.scheduler import Scheduler
 
     task = Scheduler.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-    return task
+    return _redact_task_detail(task, ctx)
 
 
 # --- RBAC MANAGEMENT ---
