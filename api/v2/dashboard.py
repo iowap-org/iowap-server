@@ -767,6 +767,10 @@ async def dashboard_task_submit(
     Returns the same response as ``POST /relay/v2/scheduler/task-simple``.
     """
     check_dashboard_permission(ctx, "dashboard:view")
+    # T-280: submissions create tasks — same gate family as the write
+    # paths; viewer groups (dashboard:view only) stay read-only, the
+    # tasks:create seed already exists (core/db.py).
+    check_dashboard_permission(ctx, "tasks:create")
     _verify_csrf(request)
     body = await request.json()
     capability = body.get("capability")
