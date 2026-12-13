@@ -633,6 +633,22 @@ async def dashboard_capabilities(
     return {"capabilities": caps}
 
 
+@router.get("/api/federation")
+async def dashboard_federation_active(
+    request: Request,
+    ctx: AuthContext = Depends(require_dashboard_user),
+):
+    """T-242: Federation tab visibility flag.
+
+    ``True`` while a live node advertises the synthetic ``federation``
+    capability (the FedNode-angemeldet signal — see core/federation.py).
+    """
+    check_dashboard_permission(ctx, "dashboard:view")
+    from relay_server.core.federation import federation_active
+
+    return {"active": federation_active()}
+
+
 # ---------------------------------------------------------------------------
 # T-164/T-165: transfer-ladder config + bridge-availability ampel
 # ---------------------------------------------------------------------------

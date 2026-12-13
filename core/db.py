@@ -529,6 +529,10 @@ def _schema(conn: DBConn) -> None:
             description TEXT,
             input_schema TEXT,
             available BOOLEAN DEFAULT 1,
+            -- T-241: per-capability federation release flag. Node-declared
+            -- intent ("this capability is open to federation"), NOT routing
+            -- semantics — no claimable rework. 0 = plain worker capability.
+            federation BOOLEAN DEFAULT 0,
             updated_at TEXT NOT NULL,
             PRIMARY KEY (node_id, capability_name),
             FOREIGN KEY (node_id) REFERENCES nodes(node_id) ON DELETE CASCADE
@@ -1152,6 +1156,23 @@ def _m022_task_stages_schema_violation(conn: DBConn) -> None:
         _exec(conn, "ALTER TABLE task_stages ADD COLUMN schema_violation TEXT")
 
 
+def _m024_node_capabilities_federation(conn: DBConn) -> None:
+    """node_capabilities (T-241): ``federation`` — per-capability Fed flag.
+
+    The node marks a capability with ``federation: true`` in node.yaml; the
+    flag rides the heartbeat ``capabilities[]`` dicts (unknown keys survive in
+    the ``nodes.capabilities`` JSON blob) and is normalized here so the
+    dashboard Federation view can distinguish Fed-releasable capabilities from
+    plain worker ones. DEFAULT 0 = legacy/absent key resolves to False.
+    """
+    if "node_capabilities" in _table_names(conn):
+        cols = _column_names(conn, "node_capabilities")
+        if "federation" not in cols:
+            _exec(conn,
+                "ALTER TABLE node_capabilities ADD COLUMN federation BOOLEAN DEFAULT 0"
+            )
+
+
 def _m023_artifact_links_table(conn: DBConn) -> None:
     """artifact_links (T-033): signed short-lived artifact download links.
 
@@ -1205,6 +1226,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[DBConn], None]]] = [
     (21, "node_capabilities_schema_hash", _m021_node_capabilities_schema_hash),
     (22, "task_stages_schema_violation", _m022_task_stages_schema_violation),
     (23, "artifact_links_table", _m023_artifact_links_table),
+    (24, "node_capabilities_federation", _m024_node_capabilities_federation),
 ]
 
 
@@ -1362,6 +1384,7 @@ def _migrate_node_capabilities(conn: DBConn) -> None:
                 upload_modes = None
                 result_path_hints = None
                 schema_hash = None
+                federation = False
             else:
                 name = cap.get("name")
                 if not name:
@@ -1386,13 +1409,16 @@ def _migrate_node_capabilities(conn: DBConn) -> None:
                 # same way, so a legacy resync does not blank the freshness
                 # signal for capabilities whose heartbeat carried it.
                 schema_hash = cap.get("schema_hash")
+                # T-241: the federation flag rides the JSON blob the same way
+                # (unknown keys are preserved in nodes.capabilities).
+                federation = bool(cap.get("federation"))
             _exec(conn, 
                 """
                 INSERT INTO node_capabilities
                 (node_id, capability_name, capability_type, capability_version,
                  description, input_schema, upload_modes, result_path_hints,
-                 schema_hash, available, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 schema_hash, available, federation, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(node_id, capability_name) DO UPDATE SET
                     capability_type = excluded.capability_type,
                     capability_version = excluded.capability_version,
@@ -1402,10 +1428,12 @@ def _migrate_node_capabilities(conn: DBConn) -> None:
                     result_path_hints = excluded.result_path_hints,
                     schema_hash = excluded.schema_hash,
                     available = excluded.available,
+                    federation = excluded.federation,
                     updated_at = excluded.updated_at
                 """,
                 (node_id, name, cap_type, version, description, input_schema,
-                 upload_modes, result_path_hints, schema_hash, available, now),
+                 upload_modes, result_path_hints, schema_hash, available,
+                 federation, now),
             )
 
 
@@ -1586,6 +1614,9 @@ def sync_node_capabilities(node_id: str, capabilities: list) -> None:
                 # warn gate only vouches for a basis whose hash the heartbeat
                 # carried verbatim (schema without hash → no vouchable basis).
                 schema_hash = cap.get("schema_hash")
+                # T-241: per-capability federation release flag — node-declared
+                # intent carried verbatim in the heartbeat capability dict.
+                federation = bool(cap.get("federation"))
             else:
                 name = str(cap)
                 cap_type = None
@@ -1596,16 +1627,18 @@ def sync_node_capabilities(node_id: str, capabilities: list) -> None:
                 upload_modes = None
                 result_path_hints = None
                 schema_hash = None
-            _exec(conn, 
+                federation = False
+            _exec(conn,
                 """
                 INSERT INTO node_capabilities
                 (node_id, capability_name, capability_type, capability_version,
                  description, input_schema, upload_modes, result_path_hints,
-                 schema_hash, available, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 schema_hash, available, federation, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (node_id, name, cap_type, version, description, input_schema,
-                 upload_modes, result_path_hints, schema_hash, available, now),
+                 upload_modes, result_path_hints, schema_hash, available,
+                 federation, now),
             )
         conn.commit()
     finally:

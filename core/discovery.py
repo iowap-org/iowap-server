@@ -521,7 +521,7 @@ def get_capabilities(
             # (sync_node_capabilities does DELETE+INSERT on every replace).
             nc_rows = conn.execute(
                 q("SELECT capability_name, capability_type, capability_version, "
-                "description, input_schema, upload_modes, result_path_hints, available "
+                "description, input_schema, upload_modes, result_path_hints, available, federation "
                 "FROM node_capabilities WHERE node_id = ?", (row["node_id"],)),
             ).fetchall()
 
@@ -575,6 +575,9 @@ def get_capabilities(
                         "description": nc["description"] or "",
                         "available": bool(nc["available"]),
                         "_cap_available": bool(nc["available"]),
+                        # T-241: per-capability federation release flag.
+                        "federation": (bool(nc["federation"])
+                                       if "federation" in nc.keys() else False),
                         "input_schema": schema,
                         "upload_modes": upload_modes,
                         "config": legacy.get("config", {}),
@@ -591,6 +594,9 @@ def get_capabilities(
                 for c in caps:
                     if isinstance(c, dict):
                         c["_cap_available"] = c.get("available") is not False
+                        # T-241: make the flag explicit (legacy blobs may not
+                        # carry the key at all — absent resolves to False).
+                        c["federation"] = bool(c.get("federation"))
 
             for cap in caps:
                 name: str = cap.get("name", "")
@@ -646,6 +652,9 @@ def get_capabilities(
                         "input_schema": schema,
                         "upload_modes": cap.get("upload_modes"),
                         "result_path_hints": hints,
+                        # T-241: federation flag is an OR-aggregate over nodes
+                        # (any fed-released provider marks the capability).
+                        "federation": bool(cap.get("federation")),
                         "nodes": [],
                     }
                 else:
@@ -656,11 +665,15 @@ def get_capabilities(
                         known["description"] = descr
                     if hints and not known.get("result_path_hints"):
                         known["result_path_hints"] = hints
+                    if cap.get("federation"):
+                        known["federation"] = True
 
                 cap_map[name]["nodes"].append({
                     "node_id": row["node_id"],
                     "node_name": row["node_name"],
                     "available": eff,
+                    # T-241: per-provider release flag (aggregate ORs it up).
+                    "federation": bool(cap.get("federation")),
                     "load": row["load"] or 0.0,
                     "queue_depth": row["queue_depth"] or 0,
                     "last_seen": row["last_seen"],

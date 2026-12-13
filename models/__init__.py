@@ -565,6 +565,10 @@ class CapabilityStatus(BaseModel):
     name: str
     version: str = "1.0.0"
     available: Optional[bool] = None
+    # T-241: per-capability federation release flag. Optional so the plain
+    # /heartbeat path (CapabilityStatus model_dump → sync) does not silently
+    # drop the flag; absent/None resolves to False in the sync.
+    federation: Optional[bool] = None
     # T-053: optional metadata so the heartbeat can populate the
     # normalized ``node_capabilities`` index with description / type /
     # input_schema for the scheduler's capability_details resolution.
