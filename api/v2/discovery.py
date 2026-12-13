@@ -51,6 +51,7 @@ async def discovery_heartbeat(
         load_cap=body.load_cap,
         load_source=body.load_source,
         forward_slots=body.forward_slots,
+        fed_external=body.fed_external,
         bridge_outcomes=body.bridge_outcomes,
     )
     if not ok:
@@ -85,12 +86,12 @@ async def discovery_worker_heartbeat(
         load_cap=body.load_cap,
         load_source=body.load_source,
         forward_slots=body.forward_slots,
+        fed_external=body.fed_external,
         bridge_outcomes=body.bridge_outcomes,
     )
     if not ok:
         raise HTTPException(status_code=404, detail="Node not registered")
-    # T-243 (d): the limits the FedNode must enforce + the limit-set hash
-    # (drift detection). Empty for plain workers (no echo, byte-identical).
+    # T-243 (d) + T-113: the limits echo, the pairing decisions echo.
     return {"status": "ok", "node_id": ctx.node_id, **heartbeat_response_extras(ctx.node_id)}
 
 

@@ -617,6 +617,10 @@ class HeartbeatRequest(BaseModel):
     # (``[{slot: "1", label: ..., description: ...}, ...]``). Optional;
     # when present the relay replaces the node's declared rows.
     forward_slots: Optional[List[Dict[str, Any]]] = None
+    # T-244: the external-cluster mirror (``[{cluster_id, label, capabilities,
+    # pairing}, ...]``) — replace-mode rows in fed_external_clusters; absent
+    # field → no change, empty list → explicit clear.
+    fed_external: Optional[List[Dict[str, Any]]] = None
     # T-274 P4/P6: aggregated bridge outcome counters, keyed by bridge
     # (``{"a2a": {"delivered": …, "dropped": …, "failed": …,
     # "pending_count": …, "oldest_pending_age_seconds": …}}``). Counters
@@ -649,6 +653,9 @@ class NodeHeartbeatRequest(BaseModel):
     # T-Forward-2: node-declared forward slots (same shape/semantics as
     # HeartbeatRequest).
     forward_slots: Optional[List[Dict[str, Any]]] = None
+    # T-244: the external-cluster mirror (same shape/semantics as
+    # HeartbeatRequest.fed_external).
+    fed_external: Optional[List[Dict[str, Any]]] = None
     # T-274 P4/P6: aggregated bridge outcome counters (same shape/semantics
     # as HeartbeatRequest.bridge_outcomes) — counters only, no message data.
     bridge_outcomes: Optional[Dict[str, Any]] = Field(

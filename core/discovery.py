@@ -9,7 +9,11 @@ from relay_server.config import settings
 from relay_server.core.db import get_conn, q, sync_node_capabilities
 from relay_server.core.events import event_bus
 from relay_server.core.forward import ForwardRoutingError, replace_forward_slots
-from relay_server.core.federation import FedExposureInvalid, replace_fed_exposures
+from relay_server.core.federation import (
+    FedExposureInvalid,
+    replace_fed_external,
+    replace_fed_exposures,
+)
 from relay_server.core.net_guard import upstream_reject_reason, validate_endpoint
 from relay_server.core.status import (
     node_can_transition,
@@ -122,6 +126,7 @@ def heartbeat(
     load_cap: Optional[float] = None,
     load_source: Optional[str] = None,
     forward_slots: Optional[List[Dict[str, Any]]] = None,  # T-Forward-2
+    fed_external: Optional[List[Dict[str, Any]]] = None,  # T-244 mirror
     bridge_outcomes: Optional[Dict[str, Any]] = None,  # T-274 P4/P6
 ) -> bool:
     """Process a node heartbeat. Returns True if node was updated.
@@ -382,6 +387,18 @@ def heartbeat(
         except ForwardRoutingError as exc:
             logger.warning(
                 "forward_slots sync failed for node %s: %s", node_id, exc.message
+            )
+
+    # T-244: the external-cluster mirror — replace-mode, node-owned (the
+    # relay only flips pairing decisions in fed_pairings, never these rows).
+    # A malformed mirror leaves the previous rows intact and never blocks
+    # the heartbeat (same swallow-and-log precedent as forward_slots).
+    if fed_external is not None:
+        try:
+            replace_fed_external(node_id, fed_external)
+        except FedExposureInvalid as exc:
+            logger.warning(
+                "fed_external sync failed for node %s: %s", node_id, exc.message
             )
 
     # Publish event when node comes back from offline or on its first
