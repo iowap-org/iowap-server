@@ -560,3 +560,35 @@ tr.clickable:hover { background: var(--panel-2); }
   .slider-row { grid-template-columns: 1fr; }
   .slider-hint { grid-column: 1; }
 }
+/* ===== Federation (T-242, DEC 2026-12-12) ============================== */
+
+/* Cluster cards reuse the node-card grid visuals; the cluster variant gets
+   a federation-flavoured banner + a flat pairing badge row. */
+.cluster-card .banner { background: linear-gradient(135deg, #22d3ee, transparent); }
+.cluster-card .node-meta .pairing-tag.pending { color: var(--warn); }
+.cluster-card .node-meta .pairing-tag.approved,
+.cluster-card .node-meta .pairing-tag.attached { color: var(--ok); }
+.cluster-card .node-meta .pairing-tag.denied { color: var(--bad); }
+.fed-badge {
+  display: inline-block;
+  margin-right: 0.4rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  background: rgba(34, 211, 238, 0.15);
+  color: #22d3ee;
+  vertical-align: middle;
+}
+.route-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0 0.5rem 0.5rem 0;
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  font-size: 0.8rem;
+}
+.route-chip code { font-size: 0.8rem; color: var(--info); }
+.pairing-actions { display: flex; gap: 0.5rem; }

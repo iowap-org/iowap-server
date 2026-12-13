@@ -649,6 +649,165 @@ async def dashboard_federation_active(
     return {"active": federation_active()}
 
 
+@router.get("/api/federation/clusters")
+async def dashboard_federation_clusters(
+    request: Request,
+    ctx: AuthContext = Depends(require_dashboard_user),
+):
+    """T-242: the cluster grid + pending pairing Approve-Cards.
+
+    Data source is the FedNode's heartbeat mirror (fed_external_clusters),
+    NOT the relay — the relay pushes nothing, it answers.
+    """
+    check_dashboard_permission(ctx, "dashboard:view")
+    from relay_server.core.federation import federation_clusters_payload
+
+    return federation_clusters_payload()
+
+
+@router.get("/api/federation/cluster/{cluster_id}")
+async def dashboard_federation_cluster_profile(
+    cluster_id: str,
+    request: Request,
+    ctx: AuthContext = Depends(require_dashboard_user),
+):
+    """T-242: cluster drill-down payload (the nodePageOverlay iframe view).
+
+    Capabilities are displayed namespaced (``federation:<cluster_id>:
+    <capability>`` + badge, DEC 2026-12-12); Releases are the exposures
+    declared FOR this target cluster incl. limits + hash (T-243, display-only).
+    """
+    check_dashboard_permission(ctx, "dashboard:view")
+    from relay_server.core.federation import cluster_profile_payload
+
+    payload = cluster_profile_payload(cluster_id)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="Cluster not found")
+    return payload
+
+
+@router.post("/api/federation/cluster/{cluster_id}/pairing")
+async def dashboard_federation_pairing_action(
+    cluster_id: str,
+    request: Request,
+    ctx: AuthContext = Depends(require_dashboard_user),
+):
+    """T-242: Approve/Deny a pending pairing (Node-Auto-Anmeldung pattern).
+
+    Flips ONLY the relay-owned fed_pairings state (DEC 2026-12-12); keys stay
+    FedNode-side. The FedNode learns the decision via the heartbeat response
+    echo (pairing_decisions[]). A second transport on the same
+    cluster+fingerprint is an attach-approve (state ``attached``).
+    """
+    _verify_csrf(request)
+    check_dashboard_permission(ctx, "dashboard:view")
+    from relay_server.core.federation import (
+        cluster_profile_payload,
+        upsert_pairing_decision,
+    )
+
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(400, "JSON body required") from exc
+    fingerprint = payload.get("fingerprint")
+    if not isinstance(fingerprint, str) or not fingerprint.strip():
+        raise HTTPException(422, "fingerprint must be a non-empty string")
+    decision = payload.get("decision")
+    if decision not in ("approved", "denied"):
+        raise HTTPException(422, "decision must be 'approved' or 'denied'")
+    transport = payload.get("transport")
+    route = payload.get("route")
+    if transport is not None and not isinstance(transport, str):
+        raise HTTPException(422, "transport must be a string")
+    if route is not None and not isinstance(route, str):
+        raise HTTPException(422, "route must be a string")
+    if cluster_profile_payload(cluster_id) is None:
+        raise HTTPException(404, "Cluster not found")
+    return upsert_pairing_decision(
+        cluster_id, fingerprint, decision, transport=transport, route=route
+    )
+
+
+@router.post("/api/federation/cluster/{cluster_id}/subscribe")
+async def dashboard_federation_subscribe(
+    cluster_id: str,
+    request: Request,
+    ctx: AuthContext = Depends(require_dashboard_user),
+):
+    """T-244: Subscription-Aktion — writes ``fed_subscriptions``.
+
+    The subscribing party is THIS relay (the row identity is cluster +
+    capability server-wide); ``node_id`` records the FedNode the cluster is
+    reachable through, taken from the mirror row. The FedNode consumes the
+    list via its Rückkanal pull — the server pushes nothing.
+    """
+    _verify_csrf(request)
+    check_dashboard_permission(ctx, "dashboard:view")
+    from relay_server.core.federation import (
+        cluster_profile_payload,
+        upsert_subscription,
+    )
+
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(400, "JSON body required") from exc
+    capability = payload.get("capability")
+    if not isinstance(capability, str) or not capability.strip():
+        raise HTTPException(422, "capability must be a non-empty string")
+    profile = cluster_profile_payload(cluster_id)
+    if profile is None:
+        raise HTTPException(404, "Cluster not found")
+    names = {c["capability"] for c in profile["capabilities"]}
+    if capability not in names:
+        raise HTTPException(
+            422, f"capability '{capability}' is not offered by cluster '{cluster_id}'"
+        )
+    node_id = (profile["pairing"] or {}).get("node_id")
+    return upsert_subscription(cluster_id, capability, node_id)
+
+
+@router.post("/api/federation/cluster/{cluster_id}/unsubscribe")
+async def dashboard_federation_unsubscribe(
+    cluster_id: str,
+    request: Request,
+    ctx: AuthContext = Depends(require_dashboard_user),
+):
+    """T-244: reverse of subscribe — deleting an absent row is loud (404)."""
+    _verify_csrf(request)
+    check_dashboard_permission(ctx, "dashboard:view")
+    from relay_server.core.federation import delete_subscription
+
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(400, "JSON body required") from exc
+    capability = payload.get("capability")
+    if not isinstance(capability, str) or not capability.strip():
+        raise HTTPException(422, "capability must be a non-empty string")
+    if not delete_subscription(cluster_id, capability):
+        raise HTTPException(
+            404, f"no subscription for '{capability}' at cluster '{cluster_id}'"
+        )
+    return {"cluster_id": cluster_id, "capability": capability, "subscribed": False}
+
+
+@router.get("/federation/cluster/{cluster_id}")
+async def dashboard_federation_cluster_page(cluster_id: str):
+    """T-242: the cluster profile page — the target of the ``.cluster-card``
+    overlay iframe (same mechanism as ``/node/{name}`` → node-profile.html).
+    Unknown clusters 404 (liveness-coupled, T-193 F-16 precedent)."""
+    from relay_server.core.federation import cluster_profile_payload
+
+    if cluster_profile_payload(cluster_id) is None:
+        raise HTTPException(status_code=404, detail="Cluster not found")
+    return FileResponse(
+        STATIC_DIR / "cluster-profile.html",
+        headers={"Cache-Control": "no-cache, must-revalidate"},
+    )
+
+
 # ---------------------------------------------------------------------------
 # T-164/T-165: transfer-ladder config + bridge-availability ampel
 # ---------------------------------------------------------------------------

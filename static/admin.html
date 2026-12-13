@@ -27,6 +27,9 @@
     <button id="tabDashboard" class="tab active" data-tab="dashboard">Dashboard</button>
     <button id="tabAdmin" class="tab hidden" data-tab="admin">Admin</button>
     <button id="tabCapabilities" class="tab" data-tab="capabilities">Capabilities</button>
+    <!-- T-242: only visible while a FedNode is connected (synthetic
+         'federation' capability) — the JS toggles this like tabAdmin. -->
+    <button id="tabFederation" class="tab hidden" data-tab="federation">Federation</button>
   </div>
 
   <div id="adminMsg" class="admin-msg"></div>
@@ -187,6 +190,25 @@
         <a class="link" href="#">View all →</a>
       </div>
       <div id="capabilityCards" class="grid"></div>
+    </div>
+  </div>
+
+  <!-- ===== Federation Tab (T-242) ===== -->
+  <div id="viewFederation" class="hidden">
+    <div class="container">
+      <div class="section">
+        <h2>🌐 Federation</h2>
+        <span id="federationStatus" class="sub">loading…</span>
+      </div>
+      <!-- Approve-Cards for mirror pairings (Node-Auto-Anmeldung pattern) -->
+      <div class="section" id="fedPairingsSection" hidden>
+        <h2>🤝 Pairings awaiting decision</h2>
+      </div>
+      <div id="fedPairings" class="node-grid"></div>
+      <div class="section">
+        <h2>🌍 External clusters</h2>
+      </div>
+      <div id="clusterCards" class="node-grid"></div>
     </div>
   </div>
 

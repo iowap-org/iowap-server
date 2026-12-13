@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cluster Profile — IOWAP Federation</title>
+  <link rel="stylesheet" href="/relay/v2/dashboard/static/cluster.css" />
+</head>
+<body>
+
+  <!-- ===== Profile hero (structure of node-profile.html) ===== -->
+  <section class="hero profile">
+    <div id="clusterAvatar" class="avatar-lg">🌐</div>
+    <div class="head-text">
+      <h1 id="clusterName">loading…</h1>
+      <p id="clusterId" class="sub mono"></p>
+      <span id="pairingPill" class="status-pill"><span class="status-dot"></span> loading…</span>
+    </div>
+  </section>
+
+  <div class="container">
+
+    <!-- Stats -->
+    <div id="stats" class="meta-grid"></div>
+
+    <!-- Route chips: NUR freigeschaltete Kanäle (display-only, DEC 2026-12-12) -->
+    <div class="section" id="routesSection" hidden>
+      <h2>🔀 Freigeschaltete Kanäle</h2>
+    </div>
+    <div id="routes" class="chip-row" style="display:none"></div>
+
+    <!-- Capabilities: Subscribe/Unsubscribe per capability (T-242 row c) -->
+    <div class="section">
+      <h2>🧩 Capabilities</h2>
+    </div>
+    <div id="capabilities" class="grid"></div>
+
+    <!-- Releases/Freigaben: what is released IN this cluster, incl. limits (T-243) -->
+    <div class="section">
+      <h2>🔓 Releases / Freigaben</h2>
+    </div>
+    <div class="panel" id="releasesPanel">
+      <table id="releases">
+        <thead><tr><th>Capability</th><th>Target cluster</th><th>Limits</th><th>Limits-Hash</th></tr></thead>
+        <tbody><tr><td colspan="4" class="empty">loading…</td></tr></tbody>
+      </table>
+      <div id="fedMsg" class="empty" hidden></div>
+    </div>
+
+    <!-- Pairing -->
+    <div class="section">
+      <h2>🤝 Pairing</h2>
+    </div>
+    <div class="panel" id="pairingPanel">
+      <table id="pairings">
+        <thead><tr><th>Transport</th><th>Fingerprint</th><th>Route</th><th>Mirror state</th><th>Relay decision</th><th>Requested</th></tr></thead>
+        <tbody><tr><td colspan="6" class="empty">loading…</td></tr></tbody>
+      </table>
+    </div>
+
+  </div>
+
+  <script src="/relay/v2/dashboard/static/cluster-profile.js"></script>
+</body>
+</html>

@@ -582,6 +582,64 @@ def _schema(conn: DBConn) -> None:
         "ON fed_exposures(fed_target_cluster)"
     )
 
+    # T-244 mirror: the external clusters a FedNode is in contact with
+    # (cluster id, label, capabilities, pairing status) — NODE-owned,
+    # replace-mode per heartbeat. Relay-owned pairing decisions live in
+    # fed_pairings so a heartbeat can never wipe them.
+    _exec(conn, """
+        CREATE TABLE IF NOT EXISTS fed_external_clusters (
+            node_id TEXT NOT NULL,
+            cluster_id TEXT NOT NULL,
+            label TEXT,
+            capabilities TEXT,
+            pairing_transport TEXT,
+            pairing_fingerprint TEXT,
+            pairing_route TEXT,
+            pairing_state TEXT,
+            pairing_requested_at TEXT,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (node_id, cluster_id),
+            FOREIGN KEY (node_id) REFERENCES nodes(node_id) ON DELETE CASCADE
+        )
+    """)
+    _exec(conn,
+        "CREATE INDEX IF NOT EXISTS idx_fed_external_clusters_cluster "
+        "ON fed_external_clusters(cluster_id)"
+    )
+
+    # T-242 (DEC 2026-12-12): relay-owned pairing state — Approve/Deny flips
+    # only the admin status; keys stay FedNode-side.
+    _exec(conn, """
+        CREATE TABLE IF NOT EXISTS fed_pairings (
+            cluster_id TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,
+            transport TEXT,
+            state TEXT NOT NULL DEFAULT 'pending',
+            route TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (cluster_id, fingerprint)
+        )
+    """)
+    _exec(conn,
+        "CREATE INDEX IF NOT EXISTS idx_fed_pairings_cluster "
+        "ON fed_pairings(cluster_id)"
+    )
+
+    # T-244: this relay's subscriptions to external clusters (consumed by
+    # the FedNode via its Rückkanal pull; the server pushes nothing).
+    _exec(conn, """
+        CREATE TABLE IF NOT EXISTS fed_subscriptions (
+            cluster_id TEXT NOT NULL,
+            capability TEXT NOT NULL,
+            node_id TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (cluster_id, capability),
+            FOREIGN KEY (node_id) REFERENCES nodes(node_id) ON DELETE CASCADE
+        )
+    """)
+
 
     # --- PRESENCE ---
     _exec(conn, """
@@ -1222,6 +1280,93 @@ def _m025_fed_exposures_table(conn: DBConn) -> None:
         )
 
 
+def _m026_fed_external_clusters_table(conn: DBConn) -> None:
+    """fed_external_clusters (T-244): the external-cluster MIRROR.
+
+    The FedNode heartbeats ``fed_external[]`` (cluster id, label,
+    capabilities, pairing status) — replace-mode per node on every heartbeat.
+    NODE-owned: the relay never edits these rows; pairing lifecycle DECISIONS
+    live in fed_pairings (relay-owned, _m027). ``capabilities`` is a
+    json.dumps TEXT kept verbatim (the W3 mirror contract: no key material,
+    only the shape the node declared).
+    """
+    if "fed_external_clusters" not in _table_names(conn):
+        _exec(conn, """
+            CREATE TABLE IF NOT EXISTS fed_external_clusters (
+                node_id TEXT NOT NULL,
+                cluster_id TEXT NOT NULL,
+                label TEXT,
+                capabilities TEXT,
+                pairing_transport TEXT,
+                pairing_fingerprint TEXT,
+                pairing_route TEXT,
+                pairing_state TEXT,
+                pairing_requested_at TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (node_id, cluster_id),
+                FOREIGN KEY (node_id) REFERENCES nodes(node_id) ON DELETE CASCADE
+            )
+        """)
+        _exec(conn,
+            "CREATE INDEX IF NOT EXISTS idx_fed_external_clusters_cluster "
+            "ON fed_external_clusters(cluster_id)"
+        )
+
+
+def _m027_fed_pairings_table(conn: DBConn) -> None:
+    """fed_pairings (T-242, DEC 2026-12-12): the relay-owned pairing state.
+
+    The server flips only the ADMIN status (Approve/Deny in the dashboard);
+    keys stay FedNode-side. Identity = cluster_id + fingerprint; a SECOND
+    transport with the same pair is an attach-approve (state ``attached``,
+    no second budget); a foreign fingerprint at the same cluster_id is a
+    separate row the dashboard shows side-by-side (spoof-alarm comparison
+    view). ``route`` is the channel declared at decision time so route chips
+    keep pointing at the channel even if the mirror later reshapes.
+    ``fingerprint`` is normalized to '' when the mirror carried none.
+    """
+    if "fed_pairings" not in _table_names(conn):
+        _exec(conn, """
+            CREATE TABLE IF NOT EXISTS fed_pairings (
+                cluster_id TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                transport TEXT,
+                state TEXT NOT NULL DEFAULT 'pending',
+                route TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (cluster_id, fingerprint)
+            )
+        """)
+        _exec(conn,
+            "CREATE INDEX IF NOT EXISTS idx_fed_pairings_cluster "
+            "ON fed_pairings(cluster_id)"
+        )
+
+
+def _m028_fed_subscriptions_table(conn: DBConn) -> None:
+    """fed_subscriptions (T-244): who (this relay) subscribes to what.
+
+    This relay's subscriptions to EXTERNAL clusters — the FedNode consumes
+    them via its Rückkanal (the pull route declared in node_routes; the
+    server pushes nothing). ``node_id`` is the FedNode the cluster is
+    reachable through, from the mirror row the subscription was built on —
+    with it the pull answers exactly the reach set of the asking node.
+    """
+    if "fed_subscriptions" not in _table_names(conn):
+        _exec(conn, """
+            CREATE TABLE IF NOT EXISTS fed_subscriptions (
+                cluster_id TEXT NOT NULL,
+                capability TEXT NOT NULL,
+                node_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (cluster_id, capability),
+                FOREIGN KEY (node_id) REFERENCES nodes(node_id) ON DELETE CASCADE
+            )
+        """)
+
+
 def _m023_artifact_links_table(conn: DBConn) -> None:
     """artifact_links (T-033): signed short-lived artifact download links.
 
@@ -1277,6 +1422,9 @@ MIGRATIONS: list[tuple[int, str, Callable[[DBConn], None]]] = [
     (23, "artifact_links_table", _m023_artifact_links_table),
     (24, "node_capabilities_federation", _m024_node_capabilities_federation),
     (25, "fed_exposures_table", _m025_fed_exposures_table),
+    (26, "fed_external_clusters_table", _m026_fed_external_clusters_table),
+    (27, "fed_pairings_table", _m027_fed_pairings_table),
+    (28, "fed_subscriptions_table", _m028_fed_subscriptions_table),
 ]
 
 

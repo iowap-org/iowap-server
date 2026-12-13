@@ -110,10 +110,14 @@ function showTab(mode) {
   document.getElementById("viewDashboard").classList.toggle("hidden", mode !== "dashboard");
   document.getElementById("viewAdmin").classList.toggle("hidden", mode !== "admin");
   document.getElementById("viewCapabilities").classList.toggle("hidden", mode !== "capabilities");
+  document.getElementById("viewFederation").classList.toggle("hidden", mode !== "federation");
   document.getElementById("tabDashboard").classList.toggle("active", mode === "dashboard");
   document.getElementById("tabAdmin").classList.toggle("active", mode === "admin");
   document.getElementById("tabCapabilities").classList.toggle("active", mode === "capabilities");
+  document.getElementById("tabFederation").classList.toggle("active", mode === "federation");
   if (mode === "capabilities") loadCapabilities();
+  // T-242: the federation tab loads its mirror data on activation.
+  if (mode === "federation") loadFederation();
 }
 
 // ===== current user =====================================================
@@ -124,6 +128,14 @@ async function loadMe() {
     document.getElementById("tabAdmin").classList.toggle("hidden", !can("users:manage") && !can("groups:manage"));
     document.getElementById("usersSection").classList.toggle("hidden", !can("users:manage"));
     document.getElementById("groupsSection").classList.toggle("hidden", !can("groups:manage"));
+    // T-242: the Federation tab is only visible while a FedNode is logged in
+    // (synthetic `federation` capability on a live node) — same pattern as
+    // the role-gated tabAdmin above.
+    fetchJson("/relay/v2/dashboard/api/federation")
+      .then((fed) => {
+        document.getElementById("tabFederation").classList.toggle("hidden", !fed.active);
+      })
+      .catch(() => { /* federation flag optional — never hides the tab logic error path */ });
     const initials = (currentUser.username || currentUser.user_id || "?")
       .slice(0, 2)
       .toUpperCase();
@@ -686,6 +698,117 @@ function hideNodePageModal() {
   document.getElementById("nodePageBox").classList.add("hidden");
 }
 
+// ===== Federation tab (T-242) ============================================
+
+const FED_PAIRING_LABELS = {
+  pending: "⏳ pending",
+  approved: "🟢 approved",
+  attached: "🔗 attached",
+  denied: "⛔ denied",
+};
+
+function renderPairingCard(p) {
+  const chips = p.route
+    ? `<div class="node-meta"><span class="route-chip">🛣 <code>${escHtml(p.route)}</code> · ${escHtml(p.transport || "channel")}</span></div>`
+    : "";
+  return `
+    <div class="node-card cluster-card" data-cluster-id="${escAttr(p.cluster_id)}">
+      <div class="banner"></div>
+      <div class="body">
+        <div class="node-avatar default">🤝</div>
+        <div class="node-name">${escHtml(p.label || p.cluster_id)}<span class="node-id">${escHtml(p.cluster_id)}</span></div>
+        <div class="node-status"><span class="dot" style="background:var(--warn)"></span>
+          <span class="pairing-tag ${escAttr(p.state)}">${escHtml(FED_PAIRING_LABELS[p.state] || p.state)}</span>
+          · fp <span class="mono">${escHtml(p.fingerprint || "—")}</span></div>
+        ${chips}
+        <div class="node-meta"><span>transport: ${escHtml(p.transport || "—")}</span>
+          <span>requested ${escHtml(p.requested_at || "—")}</span></div>
+        <div class="pairing-actions">
+          <button class="btn btn-primary fed-approve-btn" data-cluster-id="${escAttr(p.cluster_id)}" data-fingerprint="${escAttr(p.fingerprint)}" data-transport="${escAttr(p.transport || "")}" data-route="${escAttr(p.route || "")}">Approve</button>
+          <button class="btn btn-danger fed-deny-btn" data-cluster-id="${escAttr(p.cluster_id)}" data-fingerprint="${escAttr(p.fingerprint)}" data-transport="${escAttr(p.transport || "")}">Deny</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderClusterCard(c) {
+  const caps = (c.capabilities || [])
+    .map((n) => `<span class="c">${escHtml(n)}</span>`)
+    .join("");
+  const state = c.pairing ? c.pairing.state : null;
+  const stateTag = state
+    ? `<span class="pairing-tag ${escAttr(state)}">${escHtml(FED_PAIRING_LABELS[state] || state)}</span> · `
+    : "";
+  const subCount = c.subscribed_count ?? 0;
+  return `
+    <div class="node-card cluster-card" data-cluster-id="${escAttr(c.cluster_id)}">
+      <div class="banner"></div>
+      <div class="body">
+        <div class="node-avatar default">🌐</div>
+        <div class="node-name">${escHtml(c.label || c.cluster_id)}<span class="node-id">${escHtml(c.cluster_id)}</span></div>
+        <div class="node-status">${stateTag}<span class="tag muted">${c.capability_count ?? 0} caps</span>
+          <span class="tag info">${subCount} subscribed</span></div>
+        <div class="node-caps">${caps || '<span class="node-id">no mirrored capabilities</span>'}</div>
+        <div class="node-meta">
+          <span>reachable via ${escHtml(c.node_id || "—")}</span>
+          <span>${timeAgo(c.updated_at) || "—"}</span>
+        </div>
+      </div>
+    </div>`;
+}
+
+async function loadFederation() {
+  try {
+    const data = await fetchJson("/relay/v2/dashboard/api/federation/clusters");
+    const pending = data.pairings_pending || [];
+    const pairs = document.getElementById("fedPairings");
+    document.getElementById("fedPairingsSection").hidden = !pending.length;
+    pairs.innerHTML =
+      pending.map(renderPairingCard).join("") ||
+      "";
+    const clusters = data.clusters || [];
+    document.getElementById("clusterCards").innerHTML =
+      clusters.map(renderClusterCard).join("") ||
+      '<p class="empty">No external clusters mirrored by the FedNode yet.</p>';
+    document.getElementById("federationStatus").textContent =
+      (clusters.length ? `${clusters.length} cluster(s)` : "no clusters") +
+      (pending.length ? ` · ${pending.length} pairing(s) pending` : " · no pending pairings");
+  } catch (err) {
+    console.error("loadFederation failed:", err);
+    const el = document.getElementById("federationStatus");
+    if (el) el.textContent = "federation load failed: " + err.message;
+  }
+}
+
+async function postJson(path, body) {
+  return fetchJson(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+async function fedPairingAction(btn, decision) {
+  const body = {
+    fingerprint: btn.dataset.fingerprint,
+    decision,
+  };
+  if (btn.dataset.transport) body.transport = btn.dataset.transport;
+  if (btn.dataset.route) body.route = btn.dataset.route;
+  btn.disabled = true;
+  try {
+    const res = await postJson(
+      `/relay/v2/dashboard/api/federation/cluster/${encodeURIComponent(btn.dataset.clusterId)}/pairing`,
+      body,
+    );
+    adminMsg(`Pairing ${decision}: ${res.cluster_id} → ${res.state}`);
+    loadFederation();
+  } catch (err) {
+    adminMsg(`Pairing action failed: ${err.message}`, true);
+    btn.disabled = false;
+  }
+}
+
 // ===== main load =======================================================
 
 async function loadAll() {
@@ -739,6 +862,34 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Node actions (approve / token / delete) inside node cards.
   document.addEventListener("click", (e) => {
+    // T-242: Approve/Deny inside a pairing Approve-Card — the buttons
+    // carry the full pairing identity (cluster_id + fingerprint + transport
+    // + route at decision time).
+    const approveFedBtn = e.target.closest(".fed-approve-btn, .fed-deny-btn");
+    if (approveFedBtn && approveFedBtn.dataset.clusterId) {
+      fedPairingAction(
+        approveFedBtn,
+        approveFedBtn.classList.contains("fed-approve-btn") ? "approved" : "denied",
+      );
+      return;
+    }
+    // Click on a cluster card → open the CLUSTER profile page in the overlay
+    // (T-242: same mechanism as the node card below; the frame loads
+    // /relay/v2/dashboard/federation/cluster/{cluster_id}).
+    const clusterCard = e.target.closest(".cluster-card");
+    if (clusterCard && !e.target.closest("button")) {
+      const clusterId = clusterCard.dataset.clusterId;
+      if (clusterId) {
+        const label = clusterCard.querySelector(".node-name")?.childNodes[0]?.textContent
+          || clusterId;
+        const frame = document.getElementById("nodePageFrame");
+        frame.src = "/relay/v2/dashboard/federation/cluster/" + encodeURIComponent(clusterId);
+        document.getElementById("nodePageTitle").textContent = label;
+        document.getElementById("nodePageOverlay").classList.remove("hidden");
+        document.getElementById("nodePageBox").classList.remove("hidden");
+        return;
+      }
+    }
     // Click on a node card → open profile page in overlay
     const card = e.target.closest(".node-card");
     if (card && !e.target.closest("button, .approve-btn, .token-btn, .delete-btn")) {
@@ -816,5 +967,7 @@ document.addEventListener("DOMContentLoaded", () => {
   setInterval(() => {
     loadAll();
     if (!document.getElementById("viewAdmin").classList.contains("hidden")) loadAdmin();
+    // T-242: keep the federation view fresh while it is the visible tab.
+    if (!document.getElementById("viewFederation").classList.contains("hidden")) loadFederation();
   }, 10000);
 });
