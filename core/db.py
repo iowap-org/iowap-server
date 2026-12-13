@@ -562,6 +562,26 @@ def _schema(conn: DBConn) -> None:
         )
     """)
 
+    # T-243: fed exposures — which capability this node's FedNode releases
+    # to which target cluster with which limits. NODE-owned declarations
+    # (2 fields of the capability description), derived replace-mode from
+    # every capabilities heartbeat (forward_slots precedent).
+    _exec(conn, """
+        CREATE TABLE IF NOT EXISTS fed_exposures (
+            node_id TEXT NOT NULL,
+            capability_name TEXT NOT NULL,
+            fed_target_cluster TEXT NOT NULL,
+            limits TEXT,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (node_id, capability_name, fed_target_cluster),
+            FOREIGN KEY (node_id) REFERENCES nodes(node_id) ON DELETE CASCADE
+        )
+    """)
+    _exec(conn,
+        "CREATE INDEX IF NOT EXISTS idx_fed_exposures_cluster "
+        "ON fed_exposures(fed_target_cluster)"
+    )
+
 
     # --- PRESENCE ---
     _exec(conn, """
@@ -1173,6 +1193,35 @@ def _m024_node_capabilities_federation(conn: DBConn) -> None:
             )
 
 
+def _m025_fed_exposures_table(conn: DBConn) -> None:
+    """fed_exposures (T-243): which capability is released to which cluster.
+
+    Rows are NODE-OWNED declarations derived from the heartbeat capability
+    dicts' ``fed_limits`` / ``fed_target_cluster`` fields (2 fields of the
+    capability description, per Ronny's changed data model — no separate
+    fed_grants model). replace-mode on every capabilities heartbeat,
+    forward_slots precedent: two-phase in-memory validation, then
+    DELETE(node_id) + INSERT. ``limits`` is a json.dumps TEXT (NULL = no
+    limits declared). FK to nodes ON DELETE CASCADE (T-249 delete hygiene).
+    """
+    if "fed_exposures" not in _table_names(conn):
+        _exec(conn, """
+            CREATE TABLE IF NOT EXISTS fed_exposures (
+                node_id TEXT NOT NULL,
+                capability_name TEXT NOT NULL,
+                fed_target_cluster TEXT NOT NULL,
+                limits TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (node_id, capability_name, fed_target_cluster),
+                FOREIGN KEY (node_id) REFERENCES nodes(node_id) ON DELETE CASCADE
+            )
+        """)
+        _exec(conn,
+            "CREATE INDEX IF NOT EXISTS idx_fed_exposures_cluster "
+            "ON fed_exposures(fed_target_cluster)"
+        )
+
+
 def _m023_artifact_links_table(conn: DBConn) -> None:
     """artifact_links (T-033): signed short-lived artifact download links.
 
@@ -1227,6 +1276,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[DBConn], None]]] = [
     (22, "task_stages_schema_violation", _m022_task_stages_schema_violation),
     (23, "artifact_links_table", _m023_artifact_links_table),
     (24, "node_capabilities_federation", _m024_node_capabilities_federation),
+    (25, "fed_exposures_table", _m025_fed_exposures_table),
 ]
 
 

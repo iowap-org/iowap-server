@@ -9,6 +9,7 @@ from relay_server.config import settings
 from relay_server.core.db import get_conn, q, sync_node_capabilities
 from relay_server.core.events import event_bus
 from relay_server.core.forward import ForwardRoutingError, replace_forward_slots
+from relay_server.core.federation import FedExposureInvalid, replace_fed_exposures
 from relay_server.core.net_guard import upstream_reject_reason, validate_endpoint
 from relay_server.core.status import (
     node_can_transition,
@@ -350,6 +351,16 @@ def heartbeat(
             # Best-effort: a stale index is self-healing on the next
             # heartbeat; the authoritative source remains the JSON column.
             pass
+        # T-243: derive the fed exposures (2 fields of the capability
+        # description) — forward_slots precedent, replace-mode per
+        # heartbeat. A malformed fed declaration leaves the previous rows
+        # intact and never blocks the heartbeat (presence is its main job).
+        try:
+            replace_fed_exposures(node_id, merged)
+        except FedExposureInvalid as exc:
+            logger.warning(
+                "fed_exposures sync failed for node %s: %s", node_id, exc.message
+            )
 
     # T-075: sync routes — replace all routes for this node on each heartbeat.
     if routes is not None:

@@ -13,6 +13,7 @@ from relay_server.core.discovery import (
     list_nodes,
     query_nodes_by_capability,
 )
+from relay_server.core.federation import heartbeat_response_extras
 from relay_server.models import (
     AuthContext,
     DiscoveryDetailResponse,
@@ -54,7 +55,9 @@ async def discovery_heartbeat(
     )
     if not ok:
         raise HTTPException(status_code=404, detail="Node not registered")
-    return {"status": "ok", "node_id": ctx.node_id}
+    # T-243 (d): the limits the FedNode must enforce + the limit-set hash
+    # (drift detection). Empty for plain workers (no echo, byte-identical).
+    return {"status": "ok", "node_id": ctx.node_id, **heartbeat_response_extras(ctx.node_id)}
 
 
 @router.post("/worker-heartbeat")
@@ -86,7 +89,9 @@ async def discovery_worker_heartbeat(
     )
     if not ok:
         raise HTTPException(status_code=404, detail="Node not registered")
-    return {"status": "ok", "node_id": ctx.node_id}
+    # T-243 (d): the limits the FedNode must enforce + the limit-set hash
+    # (drift detection). Empty for plain workers (no echo, byte-identical).
+    return {"status": "ok", "node_id": ctx.node_id, **heartbeat_response_extras(ctx.node_id)}
 
 
 @router.get("/nodes")
