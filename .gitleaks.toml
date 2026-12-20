@@ -1,0 +1,13 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic test data only — fake session secrets/admin tokens in tests, untracked agent-run notes"
+paths = [
+  '''tests/conftest\.py''',
+  '''tests/test_t245_slot_types\.py''',
+  '''tests/test_t249_node_delete_forward_slots\.py''',
+  '''tests/test_t271_singleton_guard\.py''',
+  '''tests/test_t276_security_hardening\.py''',
+  '''\.hermes/''',
+]
